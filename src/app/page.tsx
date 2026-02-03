@@ -221,6 +221,20 @@ export default function Page() {
   const [endModalOpen, setEndModalOpen] = useState(false);
 
   const focusRef = useRef<HTMLDivElement | null>(null);
+  const suppressClickRef = useRef(false);
+  const armSuppressClick = () => {
+    suppressClickRef.current = true;
+    window.setTimeout(() => {
+      suppressClickRef.current = false;
+    }, 450);
+  };
+  const runTouchFirst = (e: React.PointerEvent, fn: () => void) => {
+    if (e.pointerType === "touch" || e.pointerType === "pen") {
+      e.preventDefault();
+      armSuppressClick();
+      fn();
+    }
+  };
   const gridRef = useRef<Grid>(grid);
   useEffect(() => {
     gridRef.current = grid;
@@ -307,9 +321,6 @@ export default function Page() {
     const solved = generateSolved(rng);
     const { puzzle, solution } = generatePuzzle(solved, d, rng);
     const giv = range(9).map((r) => range(9).map((c) => puzzle[r][c] !== 0));
-    // Keep refs in sync immediately (mobile rapid-tap can happen before effects run)
-    gridRef.current = puzzle;
-    notesRef.current = makeEmptyNotes();
     setDifficulty(d);
     setPendingDifficulty(d);
     setGrid(puzzle);
@@ -353,14 +364,12 @@ export default function Page() {
     setMoves((ms) => [...ms, { r, c, prev: prevVal, next, notePatches }]);
     setRedo([]);
 
-    // Apply immediately to refs so rapid taps don't read stale values/notes
-    const nextGrid = cloneGrid(gridRef.current);
-    nextGrid[r][c] = next;
-    gridRef.current = nextGrid;
-    const nextAllNotes = applyNotePatches(notesRef.current, notePatches);
-    notesRef.current = nextAllNotes;
-    setGrid(nextGrid);
-    setNotes(nextAllNotes);
+    setGrid((pg) => {
+      const ng = cloneGrid(pg);
+      ng[r][c] = next;
+      return ng;
+    });
+    setNotes((pn) => applyNotePatches(pn, notePatches));
   };
 
   const toggleNote = (r: number, c: number, v: number) => {
@@ -372,14 +381,14 @@ export default function Page() {
     nextCellNotes[v - 1] = !nextCellNotes[v - 1];
     const curVal = 0;
 
-    const patches = [{ r, c, prev: prevCellNotes, next: nextCellNotes }];
-    setMoves((ms) => [...ms, { r, c, prev: curVal, next: curVal, notePatches: patches }]);
+    setMoves((ms) => [...ms, { r, c, prev: curVal, next: curVal, notePatches: [{ r, c, prev: prevCellNotes, next: nextCellNotes }] }]);
     setRedo([]);
 
-    // Keep refs in sync immediately for rapid multi-note tapping
-    const nextAllNotes = applyNotePatches(notesRef.current, patches);
-    notesRef.current = nextAllNotes;
-    setNotes(nextAllNotes);
+    setNotes((pn) => {
+      const nn = pn.map((row) => row.map((cell) => cell.slice())) as Notes;
+      nn[r][c] = nextCellNotes.slice();
+      return nn;
+    });
   };
 
   const onInputNumber = (v: number) => {
@@ -409,42 +418,38 @@ export default function Page() {
   };
 
   const doUndo = () => {
-    if (status !== "playing") return;
     if (!moves.length) return;
     const m = moves[moves.length - 1];
     setMoves((ms) => ms.slice(0, -1));
     setRedo((rs) => [...rs, m]);
-
-    const nextGrid = cloneGrid(gridRef.current);
-    nextGrid[m.r][m.c] = m.prev;
-    gridRef.current = nextGrid;
-
-    const nextNotes = notesRef.current.map((row) => row.map((cell) => cell.slice())) as Notes;
-    for (const p of m.notePatches) nextNotes[p.r][p.c] = p.prev.slice();
-    notesRef.current = nextNotes;
-
-    setGrid(nextGrid);
-    setNotes(nextNotes);
+    setGrid((pg) => {
+      const ng = cloneGrid(pg);
+      ng[m.r][m.c] = m.prev;
+      return ng;
+    });
+    setNotes((pn) => {
+      const nn = pn.map((row) => row.map((cell) => cell.slice())) as Notes;
+      for (const p of m.notePatches) nn[p.r][p.c] = p.prev.slice();
+      return nn;
+    });
     setSelected({ r: m.r, c: m.c });
   };
 
   const doRedo = () => {
-    if (status !== "playing") return;
     if (!redo.length) return;
     const m = redo[redo.length - 1];
     setRedo((rs) => rs.slice(0, -1));
     setMoves((ms) => [...ms, m]);
-
-    const nextGrid = cloneGrid(gridRef.current);
-    nextGrid[m.r][m.c] = m.next;
-    gridRef.current = nextGrid;
-
-    const nextNotes = notesRef.current.map((row) => row.map((cell) => cell.slice())) as Notes;
-    for (const p of m.notePatches) nextNotes[p.r][p.c] = p.next.slice();
-    notesRef.current = nextNotes;
-
-    setGrid(nextGrid);
-    setNotes(nextNotes);
+    setGrid((pg) => {
+      const ng = cloneGrid(pg);
+      ng[m.r][m.c] = m.next;
+      return ng;
+    });
+    setNotes((pn) => {
+      const nn = pn.map((row) => row.map((cell) => cell.slice())) as Notes;
+      for (const p of m.notePatches) nn[p.r][p.c] = p.next.slice();
+      return nn;
+    });
     setSelected({ r: m.r, c: m.c });
   };
 
@@ -607,6 +612,10 @@ export default function Page() {
                   const peer = selectedPeers[r][c];
                   const bad = conflicts[r][c] && v !== 0 && !isGiven;
                   const match = isSelectedValueMatch(v);
+                  const bTop = r % 3 === 0;
+                  const bLeft = c % 3 === 0;
+                  const bRight = c === 8;
+                  const bBottom = r === 8;
                   const cellNotes = notes[r][c];
                   const hasNotes = v === 0 && cellNotes.some(Boolean);
                   const isWrong = !isGiven && v !== 0 && v !== solution[r][c];
@@ -621,6 +630,10 @@ export default function Page() {
                         match ? "cellMatch" : "",
                         isGiven ? "cellGiven" : "",
                         bad ? "cellBad" : "",
+                        bTop ? "bTop" : "",
+                        bLeft ? "bLeft" : "",
+                        bRight ? "bRight" : "",
+                        bBottom ? "bBottom" : "",
                       ].join(" ")}
                       onClick={() => setSelected({ r, c })}
                       aria-label={`cell ${r + 1},${c + 1}`}
@@ -648,15 +661,39 @@ export default function Page() {
           </section>
 
           <section className="padActions" aria-label="actions">
-            <button className="padActionBtn" onClick={doUndo} disabled={!canUndo}>
+            <button
+              className="padActionBtn"
+              onPointerDown={(e) => runTouchFirst(e, doUndo)}
+              onClick={() => {
+                if (suppressClickRef.current) return;
+                doUndo();
+              }}
+              disabled={!canUndo}
+            >
               실행 취소
             </button>
-            <button className="padActionBtn" onClick={clearCell} disabled={!canDelete}>
+            <button
+              className="padActionBtn"
+              onPointerDown={(e) => runTouchFirst(e, clearCell)}
+              onClick={() => {
+                if (suppressClickRef.current) return;
+                clearCell();
+              }}
+              disabled={!canDelete}
+            >
               삭제
             </button>
             <button
               className={`padActionBtn ${noteMode ? "padActionOn" : ""}`}
-              onClick={() => setNoteMode((v) => !v)}
+              onPointerDown={(e) =>
+                runTouchFirst(e, () => {
+                  setNoteMode((v) => !v);
+                })
+              }
+              onClick={() => {
+                if (suppressClickRef.current) return;
+                setNoteMode((v) => !v);
+              }}
               disabled={status !== "playing"}
             >
               노트 {noteMode ? "ON" : "OFF"}
@@ -672,7 +709,11 @@ export default function Page() {
                 <button
                   key={v}
                   className={`padKey ${active ? "padKeyOn" : ""}`}
-                  onClick={() => onInputNumber(v)}
+                  onPointerDown={(e) => runTouchFirst(e, () => onInputNumber(v))}
+                  onClick={() => {
+                    if (suppressClickRef.current) return;
+                    onInputNumber(v);
+                  }}
                   disabled={status !== "playing" || done}
                 >
                   {v}
@@ -932,60 +973,12 @@ export default function Page() {
           margin: 0 auto;
           touch-action: manipulation;
           user-select: none;
-          position: relative;
-          --lineThin: 1px;
-          --lineThick: 3px;
-          --lineThinColor: rgba(2, 6, 23, 0.10);
-          --lineThickColor: rgba(2, 6, 23, 0.22);
-          /* Reduce subpixel rendering artifacts on some mobile browsers */
-          transform: translateZ(0);
-        }
-        /* Draw grid lines ONCE on the board to avoid thin/thick overlap */
-        .board::before,
-        .board::after {
-          content: "";
-          position: absolute;
-          inset: 0;
-          pointer-events: none;
-        }
-        .board::before {
-          z-index: 3;
-          /* Thin lines only at 1,2,4,5,7,8 (avoid overlap with thick 3x3 borders at 3,6) */
-          background:
-            /* vertical thin */
-            linear-gradient(to right, var(--lineThinColor), var(--lineThinColor)) calc(var(--cell) * 1) 0 / var(--lineThin) 100% no-repeat,
-            linear-gradient(to right, var(--lineThinColor), var(--lineThinColor)) calc(var(--cell) * 2) 0 / var(--lineThin) 100% no-repeat,
-            linear-gradient(to right, var(--lineThinColor), var(--lineThinColor)) calc(var(--cell) * 4) 0 / var(--lineThin) 100% no-repeat,
-            linear-gradient(to right, var(--lineThinColor), var(--lineThinColor)) calc(var(--cell) * 5) 0 / var(--lineThin) 100% no-repeat,
-            linear-gradient(to right, var(--lineThinColor), var(--lineThinColor)) calc(var(--cell) * 7) 0 / var(--lineThin) 100% no-repeat,
-            linear-gradient(to right, var(--lineThinColor), var(--lineThinColor)) calc(var(--cell) * 8) 0 / var(--lineThin) 100% no-repeat,
-            /* horizontal thin */
-            linear-gradient(var(--lineThinColor), var(--lineThinColor)) 0 calc(var(--cell) * 1) / 100% var(--lineThin) no-repeat,
-            linear-gradient(var(--lineThinColor), var(--lineThinColor)) 0 calc(var(--cell) * 2) / 100% var(--lineThin) no-repeat,
-            linear-gradient(var(--lineThinColor), var(--lineThinColor)) 0 calc(var(--cell) * 4) / 100% var(--lineThin) no-repeat,
-            linear-gradient(var(--lineThinColor), var(--lineThinColor)) 0 calc(var(--cell) * 5) / 100% var(--lineThin) no-repeat,
-            linear-gradient(var(--lineThinColor), var(--lineThinColor)) 0 calc(var(--cell) * 7) / 100% var(--lineThin) no-repeat,
-            linear-gradient(var(--lineThinColor), var(--lineThinColor)) 0 calc(var(--cell) * 8) / 100% var(--lineThin) no-repeat;
-        }
-        .board::after {
-          z-index: 4;
-          background:
-            linear-gradient(var(--lineThickColor), var(--lineThickColor)) 0 0 / 100% var(--lineThick) no-repeat,
-            linear-gradient(var(--lineThickColor), var(--lineThickColor)) 0 calc(var(--cell) * 3) / 100% var(--lineThick) no-repeat,
-            linear-gradient(var(--lineThickColor), var(--lineThickColor)) 0 calc(var(--cell) * 6) / 100% var(--lineThick) no-repeat,
-            linear-gradient(var(--lineThickColor), var(--lineThickColor)) 0 calc(var(--cell) * 9 - var(--lineThick)) / 100% var(--lineThick) no-repeat,
-            linear-gradient(to right, var(--lineThickColor), var(--lineThickColor)) 0 0 / var(--lineThick) 100% no-repeat,
-            linear-gradient(to right, var(--lineThickColor), var(--lineThickColor)) calc(var(--cell) * 3) 0 / var(--lineThick) 100% no-repeat,
-            linear-gradient(to right, var(--lineThickColor), var(--lineThickColor)) calc(var(--cell) * 6) 0 / var(--lineThick) 100% no-repeat,
-            linear-gradient(to right, var(--lineThickColor), var(--lineThickColor)) calc(var(--cell) * 9 - var(--lineThick)) 0 / var(--lineThick) 100% no-repeat;
-          /* crisp edges (best effort across browsers) */
-          image-rendering: -webkit-optimize-contrast;
         }
 
         .cell {
           width: var(--cell);
           height: var(--cell);
-          border: none;
+          border: 1px solid rgba(2, 6, 23, 0.10);
           background: rgba(255, 255, 255, 0.95);
           color: rgba(7, 18, 34, 0.92);
           padding: 0;
@@ -1021,7 +1014,18 @@ export default function Page() {
           outline-offset: -2px;
         }
 
-        /* (bTop/bLeft/...) classes removed; lines are drawn by .board pseudo-elements */
+        .bTop {
+          border-top: 3px solid rgba(2, 6, 23, 0.22);
+        }
+        .bLeft {
+          border-left: 3px solid rgba(2, 6, 23, 0.22);
+        }
+        .bRight {
+          border-right: 3px solid rgba(2, 6, 23, 0.22);
+        }
+        .bBottom {
+          border-bottom: 3px solid rgba(2, 6, 23, 0.22);
+        }
 
         .cellVal {
           font-size: 20px;
@@ -1107,7 +1111,7 @@ export default function Page() {
           user-select: none;
           -webkit-tap-highlight-color: transparent;
           -webkit-touch-callout: none;
-          touch-action: manipulation;
+          touch-action: none;
           outline: none;
         }
         .padActionBtn,
@@ -1162,7 +1166,7 @@ export default function Page() {
           box-shadow: var(--key-shadow);
           -webkit-tap-highlight-color: transparent;
           -webkit-touch-callout: none;
-          touch-action: manipulation;
+          touch-action: none;
           outline: none;
         }
         .padKey:active {
